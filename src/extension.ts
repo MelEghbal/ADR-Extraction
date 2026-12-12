@@ -3,228 +3,303 @@ import * as fs from "fs";
 import * as path from "path";
 import * as dotenv from "dotenv";
 
-const dotenvResult = dotenv.config({ path: "D:/Courses/first-extension/.env" });
-console.log("dotenv config result:", dotenvResult);
+dotenv.config({ path: "D:/Courses/first-extension/.env" });
 
-export async function generateADR(
-  projectSummary: string,
-  decisionIndex: number,
-): Promise<string> {
-  const prompt = `
-    You are a senior software architect. Based on the following project summary, generate ONE Architecture Decision Record (ADR) in the exact template format described below. The ADR must strictly follow the Just the Docs Jekyll template (with frontmatter and all sections exactly as shown). Do NOT include anything outside the specified template.
-
-    Template:
-
-        ---
-      # These are optional metadata elements. Feel free to remove any of them.
-      status: "{proposed | rejected | accepted | deprecated}"
-      date: {YYYY-MM-DD when the decision was last updated}
-      ---
-
-      # {short title, representative of solved problem and found solution}
-
-      ## Context and Problem Statement
-
-      {Describe the context and problem statement, e.g., in free form using two to three sentences or in the form of an illustrative story. You may want to articulate the problem in form of a question and add links to collaboration boards or issue management systems.}
-
-      <!-- This is an optional element. Feel free to remove. -->
-      ## Decision Drivers
-
-      * {decision driver 1, e.g., a force, facing concern, …}
-      * {decision driver 2, e.g., a force, facing concern, …}
-      * … <!-- numbers of drivers can vary -->
-
-      ## Considered Options
-
-      * {title of option 1}
-      * {title of option 2}
-      * {title of option 3}
-      * … <!-- numbers of options can vary -->
-
-      ## Decision Outcome
-
-      Chosen option: "{title of option 1}", because {justification. e.g., only option, which meets k.o. criterion decision driver | which resolves force {force} | … | comes out best (see below)}.
-
-      <!-- This is an optional element. Feel free to remove. -->
-      ### Consequences
-
-      * Good, because {positive consequence, e.g., improvement of one or more desired qualities, …}
-      * Bad, because {negative consequence, e.g., compromising one or more desired qualities, …}
-      * … <!-- numbers of consequences can vary -->
-
-      <!-- This is an optional element. Feel free to remove. -->
-      ### Confirmation
-
-      {Describe how the implementation / compliance of the ADR can/will be confirmed. Is there any automated or manual fitness function? If so, list it and explain how it is applied. Is the chosen design and its implementation in line with the decision? E.g., a design/code review or a test with a library such as ArchUnit can help validate this. Note that although we classify this element as optional, it is included in many ADRs.}
-
-      <!-- This is an optional element. Feel free to remove. -->
-      ## Pros and Cons of the Options
-
-      ### {title of option 1}
-
-      <!-- This is an optional element. Feel free to remove. -->
-      {example | description | pointer to more information | …}
-
-      * Good, because {argument a}
-      * Good, because {argument b}
-      <!-- use "neutral" if the given argument weights neither for good nor bad -->
-      * Neutral, because {argument c}
-      * Bad, because {argument d}
-      * … <!-- numbers of pros and cons can vary -->
-
-      ### {title of other option}
-
-      {example | description | pointer to more information | …}
-
-      * Good, because {argument a}
-      * Good, because {argument b}
-      * Neutral, because {argument c}
-      * Bad, because {argument d}
-      * …
-
-      <!-- This is an optional element. Feel free to remove. -->
-      ## More Information
-
-      {You might want to provide additional evidence/confidence for the decision outcome here and/or document the team agreement on the decision and/or define when/how this decision the decision should be realized and if/when it should be re-visited. Links to other decisions and resources might appear here as well.}
-
-    Now generate the ADR only. Do not produce commentary.
-
-    Project summary:
-    ${projectSummary}
-    `;
-
+// Robust Fetch with Retry
+async function fetchWithRetry(
+  url: string,
+  options: any,
+  retries = 3,
+  backoff = 3000,
+): Promise<any> {
   try {
-    const apiKey = process.env.API_KEY;
-    if (!apiKey) throw new Error("API key missing.");
+    const response = await fetch(url, options);
 
-    const response = await fetch("https://api.avalai.ir/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: "gpt-5.2",
-        messages: [
-          { role: "system", content: "You are a senior software architect." },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.7,
-        // max_tokens: 4096,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    if (response.status === 429) {
+      if (retries <= 0) {
+        throw new Error("Rate limit exceeded (429).");
+      }
+      await new Promise((r) => setTimeout(r, backoff));
+      return fetchWithRetry(url, options, retries - 1, backoff * 2);
     }
 
-    const data: any = await response.json();
-    return data.choices?.[0]?.message?.content?.trim() || "";
-  } catch (err: any) {
-    console.error("ADR generation error:", err);
-    vscode.window.showErrorMessage(`ADR generation failed: ${err.message}`);
-    return "";
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`HTTP ${response.status}: ${text}`);
+    }
+
+    return await response.json();
+  } catch (error: any) {
+    if (retries > 0) {
+      await new Promise((r) => setTimeout(r, backoff));
+      return fetchWithRetry(url, options, retries - 1, backoff * 2);
+    }
+    throw error;
   }
 }
 
-function summarizeForDecisions(chunks: string[]): string {
-  const importantFiles = chunks.filter(
-    (c) =>
-      c.includes("package.json") ||
-      c.includes("Dockerfile") ||
-      c.includes("index.ts") ||
-      c.includes("main.ts") ||
-      c.includes("app.ts"),
-  );
-
-  return importantFiles.slice(0, 5).join("\n\n");
-}
-
-async function extractTopDecisions(projectSummary: string): Promise<string[]> {
-  const prompt = `
-      You are a senior software architect.
-
-      From the following project description, identify the
-      TOP 5 most important ARCHITECTURAL decisions that should
-      be documented as ADRs.
-
-      Rules:
-      - Focus only on architectural decisions (not coding style)
-      - Each item must be a short title
-      - Return a numbered list
-      - Do NOT include explanations
-
-      Project:
-      ${projectSummary}
-    `;
-
-  const response = await fetch("https://api.avalai.ir/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "gpt-5.2",
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.3,
-      max_tokens: 512,
-    }),
-  });
-
-  const data: any = await response.json();
-  const text = data.choices?.[0]?.message?.content ?? "";
-
-  const raw = text
-    .split("\n")
-    .map((l: any) => l.trim())
-    .filter(Boolean);
-
-  const decisions = raw.map((line: any) =>
-    line
-      .replace(/^\d+[\.\)]\s*/, "")
-      .replace(/^[-•]\s*/, "")
-      .replace(/^Decision:\s*/i, "")
-      .trim(),
-  );
-
-  return decisions.slice(0, 5);
-}
-
 async function analyzeProject(rootPath: string): Promise<string[]> {
-  let summaries: string[] = [];
+  const ignore = ["node_modules", ".git", "dist", "build", "out", ".vscode"];
+
+  const priorityFiles = [
+    "package.json",
+    "dockerfile",
+    "docker-compose.yml",
+    "tsconfig.json",
+    "server.ts",
+    "app.ts",
+    "main.ts",
+    "index.ts",
+  ];
+
+  const chunks: string[] = [];
 
   function walk(dir: string) {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+
       if (entry.isDirectory()) {
-        walk(fullPath);
-      } else if (
-        entry.name.endsWith(".js") ||
-        entry.name.endsWith(".ts") ||
-        entry.name.endsWith(".tsx") ||
-        entry.name === "package.json"
-      ) {
-        const content = fs.readFileSync(fullPath, "utf-8");
-        summaries.push(
-          `### File: ${path.relative(rootPath, fullPath)}\n${content}`,
-        );
+        if (!ignore.includes(entry.name)) walk(full);
+        continue;
       }
+
+      const ext = path.extname(entry.name).toLowerCase();
+      if (![".ts", ".js", ".tsx", ".json"].includes(ext)) continue;
+
+      try {
+        let content = fs.readFileSync(full, "utf8");
+        const limit = priorityFiles.includes(entry.name.toLowerCase())
+          ? 2000
+          : 500;
+
+        if (content.length > limit) {
+          content =
+            content.slice(0, limit) +
+            `\n... (${content.length - limit} chars truncated)`;
+        }
+
+        chunks.push(`### File: ${path.relative(rootPath, full)}\n${content}`);
+      } catch {}
     }
   }
 
   walk(rootPath);
-  return summaries;
+  return chunks.slice(0, 10);
+}
+
+function summarizeProject(chunks: string[]): string {
+  return chunks.join("\n\n");
+}
+
+async function extractTopDecisions(summary: string): Promise<string[]> {
+  const prompt = `
+You are a senior software architect.
+
+Based on the following project context AND the ADR guidelines below,
+identify the MOST IMPORTANT architectural decisions that warrant ADRs.
+
+ADR criteria:
+- Long-term architectural impact
+- Affects how engineers write software
+- Influences alignment, onboarding, or ownership
+- Technology, patterns, system boundaries, APIs, deployment
+
+Rules:
+- Maximum 5 decisions
+- Short, clear titles
+- No explanations
+- Numbered list only
+
+Project context:
+${summary}
+`;
+
+  const data = await fetchWithRetry(
+    "https://api.avalai.ir/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-5.2",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.3,
+        max_tokens: 400,
+      }),
+    },
+  );
+
+  const text = data.choices?.[0]?.message?.content ?? "";
+
+  return text
+    .split("\n")
+    .map((l: string) => l.replace(/^\d+[\.\)]\s*/, "").trim())
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+async function generateADR(
+  decisionTitle: string,
+  projectSummary: string,
+): Promise<string> {
+  const prompt = `
+You are a senior software architect.
+
+Generate ONE Architecture Decision Record (ADR)
+for the following decision.
+
+Decision title:
+${decisionTitle}
+
+Use this template EXACTLY (Just the Docs compatible):
+
+---
+status: proposed
+date: ${new Date().toISOString().slice(0, 10)}
+---
+
+# ${decisionTitle}
+
+## Context and Problem Statement
+
+## Decision Drivers
+* 
+
+## Considered Options
+* 
+
+## Decision Outcome
+Chosen option: "", because .
+
+### Consequences
+* Good, because
+* Bad, because
+
+## Pros and Cons of the Options
+### Option 1
+* Good, because
+* Bad, because
+
+### Option 2
+* Good, because
+* Bad, because
+
+Project context:
+${projectSummary}
+
+Only output the ADR markdown.
+`;
+
+  const data = await fetchWithRetry(
+    "https://api.avalai.ir/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-5.2",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.7,
+      }),
+    },
+  );
+
+  return data.choices?.[0]?.message?.content?.trim() ?? "";
+}
+
+interface ADR {
+  title: string;
+  content: string;
+}
+
+async function evaluateADRs(
+  adrs: ADR[],
+  projectSummary: string,
+): Promise<string> {
+  if (adrs.length === 0) {
+    return "# ADR Evaluation\nNo ADRs found to evaluate.";
+  }
+
+  const bestPractices = `
+Best Practices for ADRs:
+- ADRs should capture the decision, its context, and consequences.
+- Write for decisions with significant long-term impact, affecting how software is written, alignment, onboarding, technology choices.
+- Structure: Use a consistent template including:
+  - Title
+  - Status (proposed, accepted, rejected, deprecated, superseded)
+  - Date
+  - Context and Problem Statement
+  - Decision Drivers
+  - Considered Options (with pros and cons for each)
+  - Decision Outcome (chosen option and why)
+  - Consequences (positive and negative)
+  - Optionally: Decision makers, stakeholders
+- Be concise: 1-2 pages, readable in 5 minutes.
+- Immutable: Don't edit; create new ADR if decision changes, update status.
+- Involve stakeholders in review and approval.
+- Store in version control alongside code.
+- Evaluate for: Completeness of sections, clarity, rationale quality, balanced options, relevance.
+  `;
+
+  const adrContents = adrs
+    .map((a) => `### ADR: ${a.title}\n${a.content}`)
+    .join("\n\n");
+
+  const prompt = `
+You are a senior software architect.
+Evaluate the following ADRs based on the best practices provided.
+For each ADR, assess:
+- Adherence to structure (missing sections?)
+- Clarity and conciseness
+- Completeness (context, options, rationale, consequences)
+- Quality of documentation (relevance, balance, depth)
+- Suggestions for improvement
+Then, provide an overall summary with recommendations.
+Output in well-formatted markdown only.
+
+Best practices:
+${bestPractices}
+
+Project context (for reference):
+${projectSummary}
+
+ADRs:
+${adrContents}
+`;
+
+  const data = await fetchWithRetry(
+    "https://api.avalai.ir/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-5.2",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.5,
+        max_tokens: 2000,
+      }),
+    },
+  );
+  return (
+    data.choices?.[0]?.message?.content?.trim() ??
+    "# ADR Evaluation\nEvaluation failed."
+  );
 }
 
 export function activate(context: vscode.ExtensionContext) {
-  const disposable = vscode.commands.registerCommand(
-    "first-extension.selectFolder",
+  const generateCommand = vscode.commands.registerCommand(
+    "first-extension.generateADRs",
     async () => {
       const folders = vscode.workspace.workspaceFolders;
-      if (!folders || folders.length === 0) {
-        vscode.window.showErrorMessage("No folder open!");
+      if (!folders?.length) {
+        vscode.window.showErrorMessage("No workspace folder open.");
         return;
       }
 
@@ -237,96 +312,136 @@ export function activate(context: vscode.ExtensionContext) {
           cancellable: false,
         },
         async (progress) => {
-          try {
-            progress.report({ message: "Analyzing project files..." });
+          // analyzing the project
+          progress.report({ message: "Analyzing project structure..." });
+          const chunks = await analyzeProject(rootPath);
 
-            const analysisChunks = await analyzeProject(rootPath);
+          if (!chunks.length) {
+            vscode.window.showWarningMessage("No relevant source files found.");
+            return;
+          }
 
-            if (analysisChunks.length === 0) {
-              vscode.window.showWarningMessage(
-                "No source files found to analyze.",
-              );
-              return;
-            }
+          const summary = summarizeProject(chunks);
 
-            const projectSummary = summarizeForDecisions(analysisChunks);
+          // extracting key decisions
+          progress.report({
+            message: "Identifying important architectural decisions...",
+          });
+
+          const decisions = await extractTopDecisions(summary);
+
+          if (!decisions.length) {
+            vscode.window.showWarningMessage(
+              "No significant architectural decisions detected.",
+            );
+            return;
+          }
+
+          // user should confirm the decisions
+          const selected = await vscode.window.showQuickPick(
+            decisions.map((d) => ({
+              label: d,
+              picked: true,
+            })),
+            {
+              canPickMany: true,
+              title: "Confirm which decisions should be recorded as ADRs",
+            },
+          );
+
+          if (!selected?.length) {
+            vscode.window.showInformationMessage("ADR generation cancelled.");
+            return;
+          }
+
+          const outputDir = path.join(rootPath, "docs", "decisions");
+          fs.mkdirSync(outputDir, { recursive: true });
+
+          for (let i = 0; i < selected.length; i++) {
+            const title = selected[i].label;
 
             progress.report({
-              message: "Identifying key architectural decisions...",
+              message: `Generating ADR (${i + 1}/${selected.length}): ${title}`,
             });
 
-            const decisions = await extractTopDecisions(projectSummary);
+            const adr = await generateADR(title, summary);
+            if (!adr) continue;
 
-            if (decisions.length === 0) {
-              vscode.window.showWarningMessage(
-                "No architectural decisions detected.",
-              );
-              return;
-            }
+            const fileName = `ADR-${String(i + 1).padStart(3, "0")}.md`;
+            const filePath = path.join(outputDir, fileName);
 
-            const outputDir = path.join(rootPath, "docs", "decisions");
-            if (!fs.existsSync(outputDir)) {
-              fs.mkdirSync(outputDir, { recursive: true });
-            }
+            fs.writeFileSync(filePath, adr, "utf8");
 
-            for (let i = 0; i < decisions.length; i++) {
-              const decisionTitle = decisions[i];
-
-              progress.report({
-                message: `Generating ADR ${i + 1}/${
-                  decisions.length
-                }: ${decisionTitle}`,
-              });
-
-              const adrMarkdown = await generateADR(
-                `
-                    Decision to document:
-                    ${decisionTitle}
-
-                    Project context:
-                    ${projectSummary}
-                  `.trim(),
-                i,
-              );
-
-              if (!adrMarkdown || adrMarkdown.length < 300) {
-                console.warn(`ADR ${i + 1} skipped (empty or too short).`);
-                continue;
-              }
-
-              const adrFileName = `ADR-${String(i + 1).padStart(3, "0")}.md`;
-              const adrFilePath = path.join(outputDir, adrFileName);
-
-              fs.writeFileSync(adrFilePath, adrMarkdown, "utf8");
-
-              // markdown preview
-              const doc = await vscode.workspace.openTextDocument(adrFilePath);
-
-              fs.writeFileSync(adrFilePath, adrMarkdown, "utf8");
-
-              const uri = vscode.Uri.file(adrFilePath);
-
-              await vscode.commands.executeCommand("markdown.showPreview", uri);
-
-              await new Promise((resolve) => setTimeout(resolve, 4000));
-            }
-
-            vscode.window.showInformationMessage(
-              `ADR generation completed (${decisions.length} ADRs created).`,
-            );
-          } catch (error: any) {
-            console.error("ADR generation workflow failed:", error);
-            vscode.window.showErrorMessage(
-              `ADR generation failed: ${error.message || "Unknown error"}`,
+            await vscode.commands.executeCommand(
+              "markdown.showPreview",
+              vscode.Uri.file(filePath),
             );
           }
+
+          vscode.window.showInformationMessage(
+            `ADR generation completed (${selected.length} ADRs created).`,
+          );
         },
       );
     },
   );
 
-  context.subscriptions.push(disposable);
+  const evaluateCommand = vscode.commands.registerCommand(
+    "first-extension.evaluateADRs",
+    async () => {
+      const folders = vscode.workspace.workspaceFolders;
+      if (!folders?.length) {
+        vscode.window.showErrorMessage("No workspace folder open.");
+        return;
+      }
+      const rootPath = folders[0].uri.fsPath;
+      const outputDir = path.join(rootPath, "docs", "decisions");
+      if (!fs.existsSync(outputDir)) {
+        vscode.window.showWarningMessage("No ADRs directory found.");
+        return;
+      }
+
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "ADR Evaluator",
+          cancellable: false,
+        },
+        async (progress) => {
+          progress.report({ message: "Reading ADRs..." });
+          const files = fs.readdirSync(outputDir);
+          const adrFiles = files.filter((f) => f.endsWith(".md"));
+          const adrs: ADR[] = [];
+          for (const file of adrFiles) {
+            const filePath = path.join(outputDir, file);
+            const content = fs.readFileSync(filePath, "utf8");
+            adrs.push({ title: file, content });
+          }
+
+          if (adrs.length === 0) {
+            vscode.window.showWarningMessage("No ADRs found to evaluate.");
+            return;
+          }
+
+          progress.report({ message: "Analyzing project for context..." });
+          const chunks = await analyzeProject(rootPath);
+          const summary = summarizeProject(chunks);
+
+          progress.report({ message: "Evaluating ADRs..." });
+          const evaluationMd = await evaluateADRs(adrs, summary);
+
+          const doc = await vscode.workspace.openTextDocument({
+            content: evaluationMd,
+            language: "markdown",
+          });
+          await vscode.commands.executeCommand("markdown.showPreview", doc.uri);
+        },
+      );
+    },
+  );
+
+  context.subscriptions.push(generateCommand);
+  context.subscriptions.push(evaluateCommand);
 }
 
-// This method is called when your extension is deactivated
 export function deactivate() {}
