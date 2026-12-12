@@ -14,8 +14,12 @@
   "contributes": {
     "commands": [
       {
-        "command": "first-extension.selectFolder",
+        "command": "first-extension.generateADRs",
         "title": "generate ADR for the current project"
+      },
+      {
+        "command": "first-extension.evaluateADRs",
+        "title": "evaluate generated ADRs"
       }
     ]
   },

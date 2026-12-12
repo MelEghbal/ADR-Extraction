@@ -211,9 +211,91 @@ Only output the ADR markdown.
   return data.choices?.[0]?.message?.content?.trim() ?? "";
 }
 
+interface ADR {
+  title: string;
+  content: string;
+}
+
+async function evaluateADRs(
+  adrs: ADR[],
+  projectSummary: string,
+): Promise<string> {
+  if (adrs.length === 0) {
+    return "# ADR Evaluation\nNo ADRs found to evaluate.";
+  }
+
+  const bestPractices = `
+Best Practices for ADRs:
+- ADRs should capture the decision, its context, and consequences.
+- Write for decisions with significant long-term impact, affecting how software is written, alignment, onboarding, technology choices.
+- Structure: Use a consistent template including:
+  - Title
+  - Status (proposed, accepted, rejected, deprecated, superseded)
+  - Date
+  - Context and Problem Statement
+  - Decision Drivers
+  - Considered Options (with pros and cons for each)
+  - Decision Outcome (chosen option and why)
+  - Consequences (positive and negative)
+  - Optionally: Decision makers, stakeholders
+- Be concise: 1-2 pages, readable in 5 minutes.
+- Immutable: Don't edit; create new ADR if decision changes, update status.
+- Involve stakeholders in review and approval.
+- Store in version control alongside code.
+- Evaluate for: Completeness of sections, clarity, rationale quality, balanced options, relevance.
+  `;
+
+  const adrContents = adrs
+    .map((a) => `### ADR: ${a.title}\n${a.content}`)
+    .join("\n\n");
+
+  const prompt = `
+You are a senior software architect.
+Evaluate the following ADRs based on the best practices provided.
+For each ADR, assess:
+- Adherence to structure (missing sections?)
+- Clarity and conciseness
+- Completeness (context, options, rationale, consequences)
+- Quality of documentation (relevance, balance, depth)
+- Suggestions for improvement
+Then, provide an overall summary with recommendations.
+Output in well-formatted markdown only.
+
+Best practices:
+${bestPractices}
+
+Project context (for reference):
+${projectSummary}
+
+ADRs:
+${adrContents}
+`;
+
+  const data = await fetchWithRetry(
+    "https://api.avalai.ir/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-5.2",
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.5,
+        max_tokens: 2000,
+      }),
+    },
+  );
+  return (
+    data.choices?.[0]?.message?.content?.trim() ??
+    "# ADR Evaluation\nEvaluation failed."
+  );
+}
+
 export function activate(context: vscode.ExtensionContext) {
-  const command = vscode.commands.registerCommand(
-    "first-extension.selectFolder",
+  const generateCommand = vscode.commands.registerCommand(
+    "first-extension.generateADRs",
     async () => {
       const folders = vscode.workspace.workspaceFolders;
       if (!folders?.length) {
@@ -304,7 +386,62 @@ export function activate(context: vscode.ExtensionContext) {
     },
   );
 
-  context.subscriptions.push(command);
+  const evaluateCommand = vscode.commands.registerCommand(
+    "first-extension.evaluateADRs",
+    async () => {
+      const folders = vscode.workspace.workspaceFolders;
+      if (!folders?.length) {
+        vscode.window.showErrorMessage("No workspace folder open.");
+        return;
+      }
+      const rootPath = folders[0].uri.fsPath;
+      const outputDir = path.join(rootPath, "docs", "decisions");
+      if (!fs.existsSync(outputDir)) {
+        vscode.window.showWarningMessage("No ADRs directory found.");
+        return;
+      }
+
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "ADR Evaluator",
+          cancellable: false,
+        },
+        async (progress) => {
+          progress.report({ message: "Reading ADRs..." });
+          const files = fs.readdirSync(outputDir);
+          const adrFiles = files.filter((f) => f.endsWith(".md"));
+          const adrs: ADR[] = [];
+          for (const file of adrFiles) {
+            const filePath = path.join(outputDir, file);
+            const content = fs.readFileSync(filePath, "utf8");
+            adrs.push({ title: file, content });
+          }
+
+          if (adrs.length === 0) {
+            vscode.window.showWarningMessage("No ADRs found to evaluate.");
+            return;
+          }
+
+          progress.report({ message: "Analyzing project for context..." });
+          const chunks = await analyzeProject(rootPath);
+          const summary = summarizeProject(chunks);
+
+          progress.report({ message: "Evaluating ADRs..." });
+          const evaluationMd = await evaluateADRs(adrs, summary);
+
+          const doc = await vscode.workspace.openTextDocument({
+            content: evaluationMd,
+            language: "markdown",
+          });
+          await vscode.commands.executeCommand("markdown.showPreview", doc.uri);
+        },
+      );
+    },
+  );
+
+  context.subscriptions.push(generateCommand);
+  context.subscriptions.push(evaluateCommand);
 }
 
 export function deactivate() {}
